@@ -1,0 +1,69 @@
+name: Telco Churn MLflow CI
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12.7
+        uses: actions/setup-python@v5
+        with:
+          python-version: 3.12.7
+
+      - name: Install ML dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install \
+            mlflow==2.19.0 scikit-learn==1.5.2 pandas==2.2.3 \
+            numpy==1.26.4 matplotlib==3.9.2 seaborn==0.13.2 joblib==1.4.2
+
+      - name: Start local MLflow tracking server
+        run: |
+          nohup mlflow server \
+            --backend-store-uri sqlite:///mlflow.db \
+            --default-artifact-root "$GITHUB_WORKSPACE/mlruns" \
+            --host 127.0.0.1 --port 5000 > mlflow-server.log 2>&1 &
+          for attempt in {1..30}; do
+            curl --fail --silent http://127.0.0.1:5000/health && break
+            sleep 2
+          done
+          curl --fail http://127.0.0.1:5000/health
+
+      - name: Run MLflow Project
+        run: mlflow run MLProject/ --env-manager=local
+        env:
+          MLFLOW_TRACKING_URI: http://127.0.0.1:5000
+
+      - name: Upload MLflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: telco-churn-mlruns-${{ github.run_number }}
+          path: |
+            mlruns/
+            mlflow.db
+            mlflow-server.log
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Commit MLflow artifacts to this repository
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "chore(mlflow): save training artifacts [skip ci]"
+          file_pattern: "mlruns mlflow.db"
+
+      # Level Skilled tidak membutuhkan GitHub Secret tambahan karena GITHUB_TOKEN
+      # dipakai melalui permission contents: write. Untuk upgrade Advance/Docker Hub,
+      # buat DOCKERHUB_USERNAME dan DOCKERHUB_TOKEN di Settings > Secrets and variables
+      # > Actions, lalu gunakan hanya pada langkah login/push image.
